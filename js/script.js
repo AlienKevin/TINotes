@@ -12,7 +12,37 @@ const clearBtn = document.getElementById("clearBtn");
 const system = document.getElementById("system");
 const navigationBar = document.getElementById("navigationBar");
 const homePosition = "home";
+const notebookStorageKeyPrefix = "tinotes:notebook:";
 let position = homePosition; // default root location for the file system
+
+function parentPathFromItemKey(itemName) {
+    if (typeof itemName !== "string" || itemName.length === 0) {
+        return homePosition;
+    }
+    const lastSlash = itemName.lastIndexOf("/");
+    if (lastSlash <= 0) {
+        return homePosition;
+    }
+    return itemName.slice(0, lastSlash);
+}
+
+/** Fix items from JSON / IndexedDB so iterateStorage + updateAtPosition always match. */
+function normalizeNotebookItemForLoad(itemName, item) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return null;
+    }
+    const normalized = { ...item };
+    if (typeof normalized.type !== "string") {
+        if (normalized.type == null) {
+            return null;
+        }
+        normalized.type = String(normalized.type);
+    }
+    if (typeof normalized.position !== "string" || normalized.position.length === 0) {
+        normalized.position = parentPathFromItemKey(itemName);
+    }
+    return normalized;
+}
 const itemNameList = [];
 // valid types of note items
 const types = ["file", "folder", "equation", "notebook"];
@@ -235,7 +265,13 @@ function displayItemPlaceholder() {
 function iterateStorage(func) {
     for (let index = 0; index < localStorage.length; index++) {
         const itemName = localStorage.key(index);
+        if (!itemName || itemName.startsWith(notebookStorageKeyPrefix)) {
+            continue;
+        }
         const item = getItemFromStorage(itemName);
+        if (!item || typeof item !== "object" || typeof item.type !== "string") {
+            continue;
+        }
         func(item, itemName, item.type, item.position, index);
     }
 }
@@ -384,8 +420,8 @@ function displayTotalSize() {
 // e.g. itemName = "home/folder1/file1"
 // returns "file1"
 // item must be at the current position!!!
-function getEndOfActivePosition(itemName) {
-    let endPosition = itemName.substring(position.length + 1); // when item is NOT a folder
+function getEndOfActivePosition(itemName, basePosition = position) {
+    let endPosition = itemName.substring(basePosition.length + 1); // when item is NOT a folder
     if (endPosition === "") { // when item is a folder and itemName === position
         return itemName.substring(itemName.lastIndexOf("/") + 1);
     } else {
@@ -484,6 +520,9 @@ function createFileEditor(id) {
     // NOTE: cols are one character bigger than actual calculator's
     // line lengths because that's the space for vertical scroll bar
     editor.cols = lineLength + 1;
+    // Keep visual wrapping disabled so line breaks are only the explicit
+    // newlines we insert for calculator width constraints.
+    editor.wrap = "off";
     editor.spellcheck = false;
     return editor;
 }
@@ -693,6 +732,7 @@ function getItemNamesAtPosition(position) {
 
 function restrictContextItems(itemLabel) {
     const pinToHomeBtn = document.querySelector(`li.context-menu__item[data-action="pinToHome"`);
+    const exportFolderTiBtn = document.querySelector('li.context-menu__item[data-action="exportFolderTi"]');
     const itemName = itemLabel.getAttribute("data-name");
     const itemType = getItemLabelType(itemLabel);
     console.log('TCL: restrictContextItems -> itemType', itemType);
@@ -702,6 +742,20 @@ function restrictContextItems(itemLabel) {
         } else {
             pinToHomeBtn.style.display = "block";
         }
+    }
+    if (exportFolderTiBtn) {
+        if (itemType === "folder" && typeof itemName === "string" && itemName.length > 0 && itemName !== homePosition) {
+            exportFolderTiBtn.style.display = "block";
+        } else {
+            exportFolderTiBtn.style.display = "none";
+        }
+    }
+}
+
+function exportFolderAsTiProgram(itemLabel) {
+    const folderPath = itemLabel.getAttribute("data-name");
+    if (typeof openExportScriptForFolderPath === "function") {
+        openExportScriptForFolderPath(folderPath);
     }
 }
 
@@ -732,17 +786,38 @@ function removeItemFromStorage(itemName) {
 }
 
 function getItemFromStorage(itemName) {
-    return JSON.parse(localStorage.getItem(itemName));
+    const rawValue = localStorage.getItem(itemName);
+    if (rawValue == null || rawValue === "") {
+        return null;
+    }
+    if (rawValue === "undefined") {
+        try {
+            localStorage.removeItem(itemName);
+        } catch (error) {
+            // ignore quota / access errors
+        }
+        return null;
+    }
+    return typeof safeJsonParse === "function" ? safeJsonParse(rawValue) : null;
 }
 
 function setItemInStorage(itemName, item) {
+    if (!item || typeof item !== "object") {
+        return;
+    }
     // store item itself
     localStorage.setItem(itemName, JSON.stringify(item));
     // update linked item
-    if (item.link) {
+    if (typeof item.link === "string" && item.link.length > 0) {
         const linkedItemName = item.link;
         console.log('TCL: setItemInStorage -> linkedItemName', linkedItemName);
-        const linkedItem = clone(item);
+        let linkedItem;
+        try {
+            linkedItem = clone(item);
+        } catch (error) {
+            console.warn(`Skipping invalid linked item clone for ${itemName}.`, error);
+            return;
+        }
         const storedLinkedItem = getItemFromStorage(linkedItemName);
         if (storedLinkedItem) {
             linkedItem.position = storedLinkedItem.position;
@@ -801,6 +876,43 @@ function convertToUppercase(str) {
     return result;
 }
 
+function wrapContentForCalculator(content, maxLineLength) {
+    const wrappedLines = content.split("\n").map((line) => {
+        if (line.length <= maxLineLength) {
+            return line;
+        }
+        const chunks = [];
+        let remaining = line;
+        while (remaining.length > maxLineLength) {
+            let wrapAt = remaining.lastIndexOf(" ", maxLineLength);
+            if (wrapAt <= 0) {
+                wrapAt = maxLineLength;
+                chunks.push(remaining.slice(0, wrapAt));
+                remaining = remaining.slice(wrapAt);
+            } else {
+                chunks.push(remaining.slice(0, wrapAt));
+                // Keep boundary spaces so original spacing is preserved exactly.
+                remaining = remaining.slice(wrapAt);
+            }
+        }
+        chunks.push(remaining);
+
+        // Keep total spacing unchanged, but avoid long leading spaces on wrapped
+        // lines by shifting boundary spaces back when prior line has capacity.
+        for (let i = 1; i < chunks.length; i++) {
+            while (
+                chunks[i].startsWith(" ") &&
+                chunks[i - 1].length < maxLineLength
+            ) {
+                chunks[i - 1] += " ";
+                chunks[i] = chunks[i].slice(1);
+            }
+        }
+        return chunks.join("\n");
+    });
+    return wrappedLines.join("\n");
+}
+
 function openFileEditField(itemName, itemInfo, position) {
     const editor = createFileEditor();
     editor.placeholder = "Write notes here"
@@ -821,28 +933,11 @@ function openFileEditField(itemName, itemInfo, position) {
             content = convertToUppercase(content);
         }
 
+        content = wrapContentForCalculator(content, lineLength);
+
         // update file size label
         updateItemSize(itemName, content);
 
-        console.log('TCL: openFileEditField -> content', content);
-        // pasting in more than one line of content
-        if (content.length - lastFileContent.length > lineLength) {
-            let start = lastFileContent.lastIndexOf("\n");
-            for (let end = 0; end < content.length; end++) {
-                if (end - start === lineLength) {
-                    content = insertSubstring(content, end + 1, "\n");
-                    end++; // move to the newly inserted "\n"
-                    start = end;
-                }
-            }
-        } else if (content.length >= lastFileContent.length) { // typing individual characters
-            const lastLineLength = content.length - content.lastIndexOf("\n") - 1;
-            console.log('TCL: openFileEditField -> lastLineLength', lastLineLength);
-            if (lastLineLength > lineLength) {
-                content = insertSubstring(content, content.length - 1, "\n", 0); // avoid word wrapping
-            }
-            console.log('TCL: openFileEditField -> content.length', content.length);
-        }
         editor.value = content;
         lastFileContent = content;
     });

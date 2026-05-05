@@ -3,6 +3,10 @@ Notes management and viewing system built for TI graphing calculators. Users are
 
 Try TINotes here: https://alienkevin.github.io/TINotes/
 
+## Data format docs
+
+- JSON backup/import format: `JSON_FORMAT.md`
+
 **Demo 1**: Basic Usage 
 ![Demo 1](https://raw.githubusercontent.com/AlienKevin/TINotes/master/Demos/Demo1.gif)
 

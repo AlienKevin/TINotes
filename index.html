@@ -47,6 +47,9 @@
                 <span class="btn" id="newFileBtn">New File</span>
                 <span class="btn" id="newEquationBtn">New Equation <i style="font-style: normal">(beta)</i></span>
                 <span class="btn" id="generateScriptBtn">Generate TI Script</span>
+                <span class="btn" id="exportJsonBtn">Export JSON</span>
+                <span class="btn" id="importJsonBtn">Import JSON</span>
+                <input type="file" id="importJsonInput" accept="application/json,.json" style="display: none;">
                 <span class="btn" id="clearBtn">Clear</span>
                 <span class="btn" id="backBtn">Back</span>
             </div>
@@ -76,7 +79,8 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <span class="btn" id="downloadScriptBtn">Download</span>
+                <span class="btn" id="download8xpBtn" title="Tokenized TI-83 Plus family program file">Download .8xp</span>
+                <span class="btn" id="downloadScriptBtn">Download .txt</span>
                 <span class="btn" id="copyScriptBtn">Copy</span>
             </div>
         </div>
@@ -94,6 +98,9 @@
             </li>
             <li class="context-menu__item" data-action="pinToHome">
                 Pin To Home
+            </li>
+            <li class="context-menu__item" data-action="exportFolderTi">
+                Export folder as TI program
             </li>
         </ul>
     </nav>
